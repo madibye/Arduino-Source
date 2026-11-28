@@ -17,20 +17,17 @@ class CancellableScope;
 
 
 
+//  The result a `UnitTest::run()` returns.
 struct UnitTestResult{
     enum Result{
-        NOT_RUN,
         PASSED,
         FAILED,
         SKIPPED,
-        OOM,
+        OOM,  //  The test ran out of memory.
     };
     Result result;
     std::string message;
 
-    UnitTestResult()
-        : result(NOT_RUN)
-    {}
     UnitTestResult(bool pass)
         : result(pass ? PASSED : FAILED)
     {}
@@ -82,8 +79,11 @@ protected:
     size_t m_threads = 1;
 };
 
-
-
+//  Folder path (end with "/") to hold debugging images and other
+//  debugging files for unit tests.
+//  This path is inside `DEBUG_PATH()`, which is defined in
+//  CommonFramework/GlobalAutoPaths.h.
+const std::string& UNIT_TEST_DEBUG_PATH();
 
 
 //  Forward Declaration

@@ -8,17 +8,22 @@
 #include <sstream>
 #include <utility>
 #include "Common/Cpp/Exceptions.h"
+#include "Common/Cpp/Json/JsonArray.h"
+#include "Common/Cpp/Json/JsonObject.h"
+#include "Common/Cpp/Json/JsonValue.h"
 #include "CommonFramework/Exceptions/OperationFailedExceptionWithScreenshot.h"
 #include "CommonFramework/VideoPipeline/VideoFeed.h"
 #include "CommonTools/Async/InferenceRoutines.h"
 #include "CommonTools/VisualDetectors/FrozenImageDetector.h"
 #include "NintendoSwitch/Commands/NintendoSwitch_Commands_PushButtons.h"
+#include "Pokemon/Resources/Pokemon_PokemonNames.h"
 #include "Pokemon/Resources/Pokemon_PokemonSlugs.h"
 #include "VideoGames/PokemonFRLG/Inference/Box/PokemonFRLG_BoxCellOccupiedDetector.h"
 #include "VideoGames/PokemonFRLG/Inference/Box/PokemonFRLG_BoxCellReader.h"
 #include "VideoGames/PokemonFRLG/Inference/Box/PokemonFRLG_BoxGenderReader.h"
 #include "VideoGames/PokemonFRLG/Inference/Box/PokemonFRLG_BoxSelectionModeDetector.h"
 #include "VideoGames/PokemonFRLG/Inference/Menus/PokemonFRLG_SummaryDetector.h"
+#include "VideoGames/PokemonFRLG/Inference/PokemonFRLG_BallReader.h"
 #include "VideoGames/PokemonFRLG/Inference/PokemonFRLG_SelectionArrowDetector.h"
 #include "VideoGames/PokemonFRLG/Inference/PokemonFRLG_ShinySymbolDetector.h"
 #include "VideoGames/PokemonFRLG/Inference/PokemonFRLG_StatsReader.h"
@@ -158,12 +163,71 @@ void open_summary_screen(SingleSwitchProgramEnvironment& env, ProControllerConte
     wait_for_summary_animation(env, context);
 }
 
-// Scroll through the detected pokemon and read their summary screens.
-// Currently only reads shininess, but could be extended to read other summary information.
+PokemonFRLG_Stats get_summary_stats(
+    SingleSwitchProgramEnvironment& env, ProControllerContext& context,
+    const Language& language, bool read_page2
+){
+    StatsReader reader(COLOR_RED);
+    PokemonFRLG_Stats stats;
+    SummaryWatcher page_one(COLOR_RED);
+
+    int ret = wait_until(env.console, context, 5s, { page_one });
+
+    if (ret < 0){
+        OperationFailedExceptionWithScreenshot::fire(
+            ErrorReportMode::SEND_ERROR_REPORT,
+            "Box Sorter: Unable to detect the first summary page.", env.console
+        );
+    }
+
+    reader.read_page1(env.logger(), language, env.console.video().snapshot(), stats);
+
+    if (read_page2){
+        SummaryPage2Watcher page_two(COLOR_RED);
+
+        ret = run_until<ProControllerContext>(
+            env.console, context,
+            [](ProControllerContext& context){
+                for (int i = 0; i < 5; i++){
+                    pbf_press_dpad(context, DPAD_RIGHT, 200ms, 1800ms);
+                }
+            },
+            { page_two }
+        );
+
+        if (ret < 0){
+            OperationFailedExceptionWithScreenshot::fire(
+                ErrorReportMode::SEND_ERROR_REPORT,
+                "Box Sorter: Unable to detect the second summary page.", env.console
+            );
+        }
+        
+        reader.read_page2(env.logger(), language, env.console.video().snapshot(), stats);
+       
+        ret = run_until<ProControllerContext>(
+            env.console, context,
+            [](ProControllerContext& context){
+                for (int i = 0; i < 5; i++){
+                    pbf_press_dpad(context, DPAD_LEFT, 200ms, 1800ms);
+                }
+            },
+            { page_one }
+        );
+
+        if (ret < 0){
+            OperationFailedExceptionWithScreenshot::fire(
+                ErrorReportMode::SEND_ERROR_REPORT,
+                "Box Sorter: Unable to return to the first summary page.", env.console
+            );
+        }
+    }
+    return stats;
+}
+
 void scan_box_summaries(
     SingleSwitchProgramEnvironment& env, ProControllerContext& context,
-    const BoxSelectionModeDetector& selection_detector, BoxCursor& cursor,
-    std::vector<std::optional<CollectedPokemonInfo>>& boxes_data
+    Language language, const BoxSelectionModeDetector& selection_detector, BoxCursor& cursor,
+    std::vector<std::optional<CollectedPokemonInfo>>& boxes_data, bool read_page2
 ){
     const size_t box_start = cursor.box * BOX_ROWS * BOX_COLS;
     std::vector<size_t> occupied;
@@ -176,7 +240,7 @@ void scan_box_summaries(
         return;
     }
 
-    env.log("Reading shininess in box " + std::to_string(cursor.box + 1));
+    env.log("Reading summaries in box " + std::to_string(cursor.box + 1));
     move_cursor_to(env, context, selection_detector, cursor, BoxCursor(occupied.back()), BoxSelectionMode::Normal);
     
     open_summary_screen(env, context);
@@ -185,12 +249,14 @@ void scan_box_summaries(
     ShinySymbolDetector shiny_detector(COLOR_YELLOW);
     VideoOverlaySet overlays(env.console.overlay());
     shiny_detector.make_overlays(overlays);
+    BallReader ball_reader(env.console);
+
     for (size_t remaining = occupied.size(); remaining > 0; remaining--){
         const size_t index = occupied[remaining - 1];
         auto& pokemon = *boxes_data[index];
         const VideoSnapshot screen = env.console.video().snapshot();
-        PokemonFRLG_Stats current_stats;
-        reader.read_page1(env.logger(), Language::English, screen, current_stats);
+
+        PokemonFRLG_Stats current_stats = get_summary_stats(env, context, language, read_page2);
         if (current_stats.name != pokemon.name_slug || current_stats.level != pokemon.level){
             std::ostringstream ss;
             ss << "Box Sorter: Summary species mismatch at " << BoxCursor(index)
@@ -198,7 +264,31 @@ void scan_box_summaries(
                               << "), read: " << current_stats.name << " (level " << level_str(current_stats.level) << ")).";
             OperationFailedExceptionWithScreenshot::fire(ErrorReportMode::SEND_ERROR_REPORT, ss.str(), env.console);
         }
+
         pokemon.shiny = shiny_detector.read(env.logger(), screen);
+        pokemon.ball_slug = ball_reader.read_ball(screen);
+        pokemon.nature = std::move(current_stats.nature);
+        
+        if (pokemon.ball_slug.empty()){
+            std::ostringstream ss;
+            ss << "Box Sorter: Unable to read the ball type at " << BoxCursor(index) << ".";
+            env.log(ss.str(), COLOR_RED);
+        }
+
+        std::ostringstream overview;
+        overview << "index:" << index
+                 << ", name:" << pokemon.name_slug
+                 << ", lvl:" << level_str(pokemon.level)
+                 << ", shiny:" << (pokemon.shiny ? "True" : "False")
+                 << ", ball:" << pokemon.ball_slug
+                 << ", nature:" << pokemon.nature;
+
+        if (read_page2){
+            pokemon.ability = std::move(current_stats.ability);
+            overview << ", ability:" << pokemon.ability;
+        }
+        env.log(overview.str());
+
         pbf_press_dpad(context, DPAD_UP, 80ms, 300ms);
         context.wait_for_all_requests();
         wait_for_summary_animation(env, context);
@@ -217,7 +307,7 @@ void scan_box_summaries(
     }
 }
 
-}
+} // namespace
 
 BoxOrganizationStats::BoxOrganizationStats()
     : pokemon(m_stats["Pokemon"])
@@ -304,14 +394,132 @@ BoxSortingPlan make_box_sorting_plan(
     return plan;
 }
 
+bool is_viable_for_dex(
+    const LivingDexEntry& entry, const CollectedPokemonInfo& pokemon,
+    bool obey_gender_differences, bool shiny_dex
+){
+    if (entry.nat_id != pokemon.dex_number || (shiny_dex && !pokemon.shiny)){
+        return false;
+    }
+    if (obey_gender_differences && entry.has_gender_difference){
+        if (entry.slug.ends_with("-female") && pokemon.gender != StatsHuntGenderFilter::Female){
+            return false;
+        }
+        if (entry.slug.ends_with("-male") && pokemon.gender != StatsHuntGenderFilter::Male){
+            return false;
+        }
+    }
+    return true;
+}
+
+std::vector<std::optional<CollectedPokemonInfo>> make_living_dex_order(
+    Logger& logger,
+    const std::vector<std::optional<CollectedPokemonInfo>>& boxes_data,
+    const std::vector<LivingDexEntry>& living_dex_order,
+    bool obey_gender_differences, bool shiny_dex
+){
+    if (living_dex_order.size() > boxes_data.size()){
+        throw UserSetupError(logger, "Select enough boxes to hold the living dex template.");
+    }
+    std::vector<std::optional<CollectedPokemonInfo>> ordered(boxes_data.size());
+    std::vector<bool> used(boxes_data.size(), false);
+    // Reserve all viable Pokemon already in place before considering duplicates.
+    for (size_t i = 0; i < living_dex_order.size(); i++){
+        if (boxes_data[i] && is_viable_for_dex(living_dex_order[i], *boxes_data[i], obey_gender_differences, shiny_dex)){
+            ordered[i] = boxes_data[i];
+            used[i] = true;
+        }
+    }
+    for (size_t i = 0; i < living_dex_order.size(); i++){
+        if (ordered[i]){
+            continue;
+        }
+        for (size_t source = 0; source < boxes_data.size(); source++){
+            if (!used[source] && boxes_data[source] &&
+                is_viable_for_dex(living_dex_order[i], *boxes_data[source], obey_gender_differences, shiny_dex)
+                ){
+                ordered[i] = boxes_data[source];
+                used[source] = true;
+                break;
+            }
+        }
+    }
+    size_t destination = living_dex_order.size();
+    for (size_t source = 0; source < boxes_data.size(); source++){
+        if (used[source] || !boxes_data[source]){
+            continue;
+        }
+        if (destination == ordered.size()){
+            throw UserSetupError(logger,
+                "Not enough space after the living dex template for duplicates and other Pokemon. "
+                "Increase the number of boxes or remove extra Pokemon."
+            );
+        }
+        ordered[destination++] = boxes_data[source];
+    }
+    return ordered;
+}
+
+std::vector<LivingDexEntry> load_living_dex_template(const std::string& path){
+    const JsonValue json = load_json_file(path);
+    const JsonArray& entries = json.to_array_throw(path);
+    std::vector<LivingDexEntry> order;
+    order.reserve(entries.size());
+    for (const JsonValue& value : entries){
+        const JsonObject& entry = value.to_object_throw(path);
+        const int64_t nat_id = entry.get_integer_throw("natID", path);
+        if (nat_id < 1 || nat_id > 386){
+            throw FileException(nullptr, PA_CURRENT_FUNCTION, "Invalid FRLG National Dex number.", path);
+        }
+        order.push_back({
+            (uint16_t)nat_id,
+            entry.get_string_throw("slug", path),
+            entry.get_boolean_throw("has_gender_difference", path),
+            });
+    }
+    if (order.empty()){
+        throw FileException(nullptr, PA_CURRENT_FUNCTION, "Living dex template is empty.", path);
+    }
+    return order;
+}
+
+std::string make_missing_living_dex_report(
+    const std::vector<std::optional<CollectedPokemonInfo>>& boxes_sorted,
+    const std::vector<LivingDexEntry>& living_dex_order
+){
+    if (living_dex_order.size() > boxes_sorted.size()){
+        throw InternalProgramError(nullptr, PA_CURRENT_FUNCTION, "Living dex template exceeds organized box slots.");
+    }
+    std::vector<uint16_t> missing;
+    for (size_t i = 0; i < living_dex_order.size(); i++){
+        if (!boxes_sorted[i]){
+            missing.push_back(living_dex_order[i].nat_id);
+        }
+    }
+    std::sort(missing.begin(), missing.end());
+    std::string report;
+    for (uint16_t dex_number : missing){
+        const std::string& slug = NATIONAL_DEX_SLUGS().at(dex_number - 1);
+        report += std::to_string(dex_number) + " " + get_pokemon_name(slug).display_name() + "\n";
+    }
+    return report;
+}
 
 BoxOrganizationScan scan_box_data(
     SingleSwitchProgramEnvironment& env, ProControllerContext& context,
-    const std::vector<SortingRule>& preferences, size_t num_boxes, bool read_shininess
+    Language language, const std::vector<SortingRule>& preferences, size_t num_boxes, bool force_summary_scan
 ){
-    bool read_summary = read_shininess || std::any_of(preferences.begin(), preferences.end(), [](const SortingRule& rule){
-        return rule.sort_type == SortingRuleType::Shiny;
+    const bool read_page2 = std::any_of(preferences.begin(), preferences.end(), [](const SortingRule& rule){
+        return rule.sort_type == SortingRuleType::Ability;
     });
+    const bool read_summary = force_summary_scan || read_page2 || std::any_of(
+        preferences.begin(), preferences.end(), [](const SortingRule& rule){
+            return rule.sort_type == SortingRuleType::Nature
+                || rule.sort_type == SortingRuleType::Shiny
+                || rule.sort_type == SortingRuleType::Ball_Slug;
+        }
+    );
+
     auto& stats = env.current_stats<BoxOrganizationStats>();
     const size_t slot_count = num_boxes * BOX_ROWS * BOX_COLS;
     BoxSelectionModeDetector selection_detector;
@@ -382,7 +590,7 @@ BoxOrganizationScan scan_box_data(
                 continue;
             }
 
-            const std::string name = cell_reader.read_name(env.logger(), Language::English, screen);
+            const std::string name = cell_reader.read_name(env.logger(), language, screen);
             const int level = cell_reader.read_level(env.logger(), screen);
             const auto& dex_numbers = SLUGS_TO_NATIONAL_DEX();
             const auto dex = dex_numbers.find(name);
@@ -407,7 +615,7 @@ BoxOrganizationScan scan_box_data(
             env.update_stats();
         }
         if (read_summary){
-            scan_box_summaries(env, context, selection_detector, cursor, boxes_data);
+            scan_box_summaries(env, context, language, selection_detector, cursor, boxes_data, read_page2);
         }
     }
     return {std::move(boxes_data), cursor, scan_mode};

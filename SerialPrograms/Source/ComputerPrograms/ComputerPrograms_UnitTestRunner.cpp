@@ -4,30 +4,39 @@
  *
  */
 
+#include "Common/Cpp/Exceptions.h"
+#include "Common/Cpp/HttpServer/HttpServer_Tests.h"
 #include "Common/Cpp/ListenerSet.h"
 #include "Common/Cpp/MoveOnlyFunction_Tests.h"
 #include "Common/Cpp/ScopeExit.h"
 #include "Common/Cpp/PrettyPrint.h"
+#include "Common/Cpp/Sockets/ServerSocket_Tests.h"
 #include "Common/Cpp/Sockets/Sockets_Tests.h"
 #include "Common/Cpp/TestRunners/TestImageDistortionManager.h"
 #include "Common/Cpp/TestRunners/UnitTestDatabase.h"
 #include "Common/Qt/QtThreadPool_Tests.h"
 #include "Kernels/Kernels_Tests.h"
+#include "Pokemon/AutoStory/Pokemon_AutoStorySelect_Tests.h"
 #include "CommonFramework/AudioPipeline/AudioInfo_Tests.h"
 #include "CommonFramework/AudioPipeline/Tools/ChannelMixer.h"
 #include "CommonFramework/AudioPipeline/SinkPipeline_Tests.h"
 #include "CommonFramework/AudioPipeline/IO/AudioFileLoader_Tests.h"
 #include "CommonFramework/AudioPipeline/Spectrum/FFTStreamer.h"
 #include "CommonFramework/GlobalAutoPaths.h"
+#include "CommonFramework/ImageTools/ImageStats_Tests.h"
 #include "CommonFramework/ProgramStats/StatsTracking.h"
 #include "CommonFramework/Tools/GlobalThreadPools.h"
 #include "CommonTools/VisualDetectors/BlackBorderDetector.h"
 #include "CommonTools/OCR/OCR_Tests.h"
+#include "Controllers/JoystickTools_Tests.h"
 
 #include "NintendoSwitch/Inference/NintendoSwitch_CheckOnlineDetector.h"
 #include "NintendoSwitch/Inference/NintendoSwitch_FailedToConnectDetector.h"
 #include "NintendoSwitch/Inference/NintendoSwitch_UpdatePopupDetector.h"
 #include "NintendoSwitch/Programs/Typewriter/NintendoSwitch_Typewriter_Tests.h"
+#include "NintendoSwitch/Controllers/SysbotBase/SysbotBase_Connection.h"
+#include "PokemonBDSP/Inference/PokemonBDSP_DialogDetector.h"
+#include "PokemonBDSP/Inference/PokemonBDSP_MenuDetector.h"
 
 #include "VideoGames/PokemonHome/PokemonHome_Tests.h"
 #include "VideoGames/PokemonSwSh/PokemonSwSh_Tests.h"
@@ -52,20 +61,30 @@ UnitTestDatabase make_UNIT_TESTS_ALL(){
 
     add_tests_QtEventThreadPool(ret, GlobalThreadPools::computation_normal());
     add_tests_Sockets(ret, GlobalThreadPools::unlimited_normal());
+    add_tests_ServerSocket(ret, GlobalThreadPools::unlimited_normal());
+    add_tests_HttpServer(ret, GlobalThreadPools::unlimited_normal());
     add_tests_BlackBorderDetector(ret);
     add_tests_ListenerSet(ret);
     add_tests_MoveOnlyFunction(ret);
+    SysbotBase::add_tests_SysbotBasePing(ret);
+    SysbotBase::add_tests_SysbotBaseReceiveLine(ret);
+    SysbotBase::add_tests_SysbotBaseShutdown(ret);
     add_tests_AudioInfo(ret);
     add_tests_ChannelMixerMatrix(ret);
     add_tests_FFTStreamer(ret);
     add_tests_SinkPipeline(ret);
     add_tests_AudioFileLoader(ret);
+    add_tests_ImageStats(ret);
+    add_tests_JoystickTools(ret);
     OCR::add_tests(ret);
     Kernels::add_tests(ret);
+    Pokemon::add_tests_AutoStorySelect(ret);
     NintendoSwitch::add_tests_CheckOnlineDetector(ret);
     NintendoSwitch::add_tests_FailedToConnectDetector(ret);
     NintendoSwitch::add_tests_UpdatePopupDetector(ret);
     NintendoSwitch::Typewriter::add_tests_TypewriterTextMapping(ret);
+    NintendoSwitch::PokemonBDSP::add_tests_DialogDetector(ret);
+    NintendoSwitch::PokemonBDSP::add_tests_MenuDetector(ret);
     NintendoSwitch::PokemonFRLG::add_tests(ret);
     NintendoSwitch::PokemonRSE::add_tests(ret);
     NintendoSwitch::PokemonHome::add_tests(ret);
@@ -96,6 +115,39 @@ const StringSelectDatabase& TEST_DATABASE(){
     return DATABASE;
 }
 
+
+namespace{
+
+//  For each test in `UNIT_TESTS_ALL()` whose name contains `filter`, in name order, call
+//  `add_test(test)`. An empty `filter` matches all the tests. Return the number of tests
+//  visited.
+template <class AddTest>
+size_t add_tests_matching(const std::string& filter, AddTest&& add_test){
+    size_t count = 0;
+    for (const auto& test : UNIT_TESTS_ALL()){
+        if (filter.empty() || test.first.contains(filter)){
+            count++;
+            add_test(test.second);
+        }
+    }
+    return count;
+}
+
+
+void enable_and_log_test_image_distortions(Logger& logger){
+    enable_test_image_distortions(UNIT_TEST_RESOURCE_PATH());
+    const TestImageDistortionManager& manager = *test_image_distortion_manager();
+    std::string labels;
+    for (size_t c = 0; c < manager.num_test_distortions(); c++){
+        labels += c == 0 ? "" : ", ";
+        labels += manager.test_distortion_label(c);
+    }
+    logger.log("Color distortion augmentation enabled. Image tests with labeled images also run with: " + labels);
+}
+
+size_t MAX_NUM_TESTS_TO_SHOWN = 1000;
+
+}
 
 
 
@@ -169,6 +221,14 @@ UnitTestRunner::UnitTestRunner()
     )
     , SUBSTRING_TEST_LABEL("<b>Run All Tests Containing This Substring:</b>")
     , SUBSTRING_TEST(false, LockMode::LOCK_WHILE_RUNNING, "", "PokemonSwSh")
+    , USE_IMAGE_DISTORTION_AUGMENTATIONS(
+        "<b>Also Run With Image Distortion Augmentations:</b><br>"
+        "Each image test will also be run with additional image distortion augmentations to simulate "
+        "different capture card distortions.<br>"
+        "Only images with a recorded distortion label are used to augment the tests.",
+        LockMode::LOCK_WHILE_RUNNING,
+        false
+    )
     , TESTS_TO_RUN(
         "<b>Tests to Run:</b>",
         LockMode::READ_ONLY,
@@ -192,6 +252,7 @@ UnitTestRunner::UnitTestRunner()
     PA_ADD_OPTION(SINGLE_TEST);
     PA_ADD_STATIC(SUBSTRING_TEST_LABEL);
     PA_ADD_OPTION(SUBSTRING_TEST);
+    PA_ADD_OPTION(USE_IMAGE_DISTORTION_AUGMENTATIONS);
     PA_ADD_STATIC(TESTS_TO_RUN);
     PA_ADD_OPTION(PASSED_TESTS);
     PA_ADD_OPTION(FAILED_TESTS);
@@ -227,17 +288,14 @@ void UnitTestRunner::on_config_value_changed(void* object){
     if (object == &SUBSTRING_TEST){
         std::string name = SUBSTRING_TEST;
         TESTS_TO_RUN.set("");
-        size_t count = 0;
-        for (const auto& test : UNIT_TESTS_ALL()){
-            if (test.first.contains(name)){
-                count++;
-                if (count <= 1000){
-                    TESTS_TO_RUN.append(test.first + "\n");
-                }
+        size_t num_shown = 0;
+        size_t count = add_tests_matching(name, [&](std::shared_ptr<const UnitTest> test){
+            if (++num_shown <= MAX_NUM_TESTS_TO_SHOWN){
+                TESTS_TO_RUN.append(test->name() + "\n");
             }
-        }
-        if (count > 1000){
-            TESTS_TO_RUN.append("<" + tostr_u_commas(count - 1000) + " more...>\n");
+        });
+        if (count > MAX_NUM_TESTS_TO_SHOWN){
+            TESTS_TO_RUN.append("<" + tostr_u_commas(count - MAX_NUM_TESTS_TO_SHOWN) + " more...>\n");
         }
         TESTS_TO_RUN.set_label("<b>Tests to Run: " + tostr_u_commas(count) + "</b>");
     }
@@ -254,6 +312,16 @@ void UnitTestRunner::program(ProgramEnvironment& env, CancellableScope& scope){
         m_env = nullptr;
     });
 
+    if (USE_IMAGE_DISTORTION_AUGMENTATIONS){
+        try{
+            enable_and_log_test_image_distortions(env.logger());
+        }catch (Exception& e){
+            throw UserSetupError(env.logger(), "Unable to load image distortion data: " + e.to_str());
+        }
+    }else{
+        disable_test_image_distortions();
+    }
+
     //  Uncapped pool: the runner caps the # of concurrently running tests itself, and
     //  dispatch_now_blocking() would stall the dispatcher once a capped pool saturates.
     PokemonAutomation::UnitTestRunner runner(
@@ -265,6 +333,12 @@ void UnitTestRunner::program(ProgramEnvironment& env, CancellableScope& scope){
 
 
     const UnitTestDatabase& all_tests = UNIT_TESTS_ALL();
+
+    auto add_matching = [&](const std::string& filter){
+        add_tests_matching(filter, [&](std::shared_ptr<const UnitTest> test){
+            runner.add_test(test);
+        });
+    };
 
     switch ((RunMode)RUN_MODE){
     case RunMode::RUN_ONE:{
@@ -279,24 +353,19 @@ void UnitTestRunner::program(ProgramEnvironment& env, CancellableScope& scope){
         runner.add_test(iter->second);
         break;
     }
-    case RunMode::RUN_SUBSTRING_MATCH:{
-        std::string name = SUBSTRING_TEST;
-        for (const auto& test : all_tests){
-            if (test.first.contains(name)){
-                runner.add_test(test.second);
-            }
-        }
+    case RunMode::RUN_SUBSTRING_MATCH:
+        add_matching(SUBSTRING_TEST);
         break;
-    }
-    case RunMode::RUN_ALL:{
-        for (const auto& test : all_tests){
-            runner.add_test(test.second);
-        }
+    case RunMode::RUN_ALL:
+        add_matching("");
         break;
-    }
     }
 
     runner.run();
+
+    if (m_total_failed.load(std::memory_order_acquire) > 0 && USE_IMAGE_DISTORTION_AUGMENTATIONS){
+        FAILED_TESTS.append("See " + UNIT_TEST_DEBUG_PATH() + " for any augmented images that failed the tests.");
+    }
 }
 
 
@@ -311,14 +380,11 @@ void UnitTestRunner::on_test_finished(
     UnitTestRunner_Descriptor::Stats& stats = m_env->current_stats<UnitTestRunner_Descriptor::Stats>();
     stats.tests++;
     switch (result.result){
-    case UnitTestResult::NOT_RUN:
-        stats.skipped++;
-        break;
     case UnitTestResult::PASSED:{
         uint64_t passed = stats.passed.fetch_add(1) + 1;
-        if (passed <= 1000){
+        if (passed <= MAX_NUM_TESTS_TO_SHOWN){
             PASSED_TESTS.append(test->name() + "\n");
-        }else if (passed == 1001){
+        }else if (passed == MAX_NUM_TESTS_TO_SHOWN + 1){
             PASSED_TESTS.append("<more not shown...>\n");
         }
         break;
@@ -326,9 +392,9 @@ void UnitTestRunner::on_test_finished(
     case UnitTestResult::FAILED:{
         uint64_t failed = m_total_failed.fetch_add(1) + 1;
         stats.failed++;
-        if (failed <= 1000){
-            FAILED_TESTS.append("FAILED: " + test->name() + "\n");
-        }else if (failed == 1001){
+        if (failed <= MAX_NUM_TESTS_TO_SHOWN){
+            FAILED_TESTS.append("FAILED: " +  test->name() + ": " + result.message + "\n");
+        }else if (failed == MAX_NUM_TESTS_TO_SHOWN + 1){
             FAILED_TESTS.append("<more not shown...>\n");
         }
         break;
@@ -339,9 +405,9 @@ void UnitTestRunner::on_test_finished(
     case UnitTestResult::OOM:{
         uint64_t failed = m_total_failed.fetch_add(1) + 1;
         stats.oom++;
-        if (failed <= 1000){
+        if (failed <= MAX_NUM_TESTS_TO_SHOWN){
             FAILED_TESTS.append("OOM: " + test->name() + "\n");
-        }else if (failed == 1001){
+        }else if (failed == MAX_NUM_TESTS_TO_SHOWN + 1){
             FAILED_TESTS.append("<more not shown...>\n");
         }
         break;
@@ -355,23 +421,16 @@ void UnitTestRunner::on_test_finished(
 
 
 
-bool CommandLineUnitTestRunner::run(bool augment_color_distortions){
+bool CommandLineUnitTestRunner::run(bool augment_color_distortions, const std::string& test_substring){
     if (augment_color_distortions){
-        //  Load the distortion data before any test runs. Each `ImageUnitTest` checks the global
-        //  manager when it runs, and only runs with distortions if it is loaded.
+        //  Turn on the distortion runs before any test runs. Each `ImageUnitTest` checks the
+        //  global manager when it runs, and only runs with distortions if it is on.
         try{
-            initialize_test_image_distortions(UNIT_TEST_RESOURCE_PATH());
+            enable_and_log_test_image_distortions(m_logger);
         }catch (Exception& e){
             m_logger.log("Unable to load the test image distortions: " + e.to_str(), COLOR_RED);
             return true;
         }
-        const TestImageDistortionManager& manager = *test_image_distortion_manager();
-        std::string labels;
-        for (size_t c = 0; c < manager.num_test_distortions(); c++){
-            labels += c == 0 ? "" : ", ";
-            labels += manager.test_distortion_label(c);
-        }
-        m_logger.log("Color distortion augmentation enabled. Image tests with labeled images also run with: " + labels);
     }
 
     //  Uncapped pool: the runner caps the # of concurrently running tests itself, and
@@ -381,8 +440,15 @@ bool CommandLineUnitTestRunner::run(bool augment_color_distortions){
         GlobalThreadPools::unlimited_normal()
     );
     runner.add_listener(*this);
-    for (const auto& test : UNIT_TESTS_ALL()){
-        runner.add_test(test.second);
+    size_t num_matching = add_tests_matching(test_substring, [&](std::shared_ptr<const UnitTest> test){
+        runner.add_test(test);
+    });
+    if (!test_substring.empty()){
+        if (num_matching == 0){
+            m_logger.log("No test name contains \"" + test_substring + "\". No tests will be run.", COLOR_ORANGE);
+        }else{
+            m_logger.log("Running the " + tostr_u_commas(num_matching) + " tests whose name contains \"" + test_substring + "\"");
+        }
     }
     runner.run();
 
@@ -395,28 +461,19 @@ bool CommandLineUnitTestRunner::run(bool augment_color_distortions){
     return m_failed_tests.load(std::memory_order_acquire) > 0;
 }
 void CommandLineUnitTestRunner::on_test_finished(
-    std::shared_ptr<const UnitTest> test,
+    std::shared_ptr<const UnitTest>,
     UnitTestResult result
 ){
+    //  Only count the results here: `PokemonAutomation::UnitTestRunner` already logs each one.
     switch (result.result){
-    case UnitTestResult::NOT_RUN:
-        m_logger.log("NOT RUN: " + test->name(), COLOR_ORANGE);
+    case UnitTestResult::SKIPPED:
         m_skipped_tests++;
         break;
     case UnitTestResult::PASSED:
-        m_logger.log("PASSED: " + test->name(), COLOR_BLUE);
         m_passed_tests++;
         break;
     case UnitTestResult::FAILED:
-        m_logger.log("FAILED: " + test->name(), COLOR_RED);
-        m_failed_tests++;
-        break;
-    case UnitTestResult::SKIPPED:
-        m_logger.log("SKIPPED: " + test->name(), COLOR_ORANGE);
-        m_skipped_tests++;
-        break;
     case UnitTestResult::OOM:
-        m_logger.log("OOM: " + test->name(), COLOR_RED);
         m_failed_tests++;
         break;
     }

@@ -5,6 +5,7 @@
  */
 #include "Common/Cpp/PrettyPrint.h"
 #include "Pokemon/Pokemon_Types.h"
+#include "VideoGames/PokemonSwSh/Resources/PokemonSwSh_MaxLairDatabase.h"
 #include "PokemonSwSh_MaxLair_State.h"
 
 namespace PokemonAutomation{
@@ -12,6 +13,45 @@ namespace NintendoSwitch{
 namespace PokemonSwSh{
 namespace MaxLairInternal{
 
+
+namespace{
+
+//  wins is incremented after each battle is won: battles 1-3 (wins < 3) are
+//  against rental Pokemon, and battle 4 (wins == 3) is against the legendary boss.
+bool is_boss_battle(const GlobalState& state){
+    return state.wins == 3;
+}
+
+} // namespace
+
+bool GlobalState::opponent_fits_stage() const{
+    const std::string opponent_slug = opponent.empty() ? "" : *opponent.begin();
+    if (!is_boss_battle(*this)){
+        return !is_boss(opponent_slug);
+    }
+    if (!boss.empty()){
+        return opponent.size() == 1 && opponent_slug == boss;
+    }
+    //  A rental read here is a misread (Kyurem read as Mimikyu, 2026-11-02).
+    return opponent.size() == 1 && is_boss(opponent_slug);
+}
+
+bool GlobalState::accept_opponent(){
+    const bool fits = opponent_fits_stage();
+    if (!is_boss_battle(*this)){
+        //  A boss before the end means something is out-of-sync.
+        return fits;
+    }
+    if (boss.empty() && fits){
+        boss = *opponent.begin();
+    }
+    return true;
+}
+
+std::string GlobalState::boss_if_caught() const{
+    //  The boss is caught only if the fourth battle was won.
+    return wins == 4 ? boss : "";
+}
 
 std::string PlayerState::dump() const{
     std::string str;
