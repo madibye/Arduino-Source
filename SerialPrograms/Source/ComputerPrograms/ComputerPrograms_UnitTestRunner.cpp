@@ -5,6 +5,7 @@
  */
 
 #include "Common/Cpp/Exceptions.h"
+#include "Common/Cpp/ExpressionEvaluator_Tests.h"
 #include "Common/Cpp/HttpServer/HttpServer_Tests.h"
 #include "Common/Cpp/ListenerSet.h"
 #include "Common/Cpp/MoveOnlyFunction_Tests.h"
@@ -29,6 +30,7 @@
 #include "CommonTools/VisualDetectors/BlackBorderDetector.h"
 #include "CommonTools/OCR/OCR_Tests.h"
 #include "Controllers/JoystickTools_Tests.h"
+#include "ML/Models/ML_ModelCache.h"
 
 #include "NintendoSwitch/Inference/NintendoSwitch_CheckOnlineDetector.h"
 #include "NintendoSwitch/Inference/NintendoSwitch_FailedToConnectDetector.h"
@@ -64,6 +66,7 @@ UnitTestDatabase make_UNIT_TESTS_ALL(){
     add_tests_ServerSocket(ret, GlobalThreadPools::unlimited_normal());
     add_tests_HttpServer(ret, GlobalThreadPools::unlimited_normal());
     add_tests_BlackBorderDetector(ret);
+    add_tests_ExpressionEvaluator(ret);
     add_tests_ListenerSet(ret);
     add_tests_MoveOnlyFunction(ret);
     SysbotBase::add_tests_SysbotBasePing(ret);
@@ -76,6 +79,7 @@ UnitTestDatabase make_UNIT_TESTS_ALL(){
     add_tests_AudioFileLoader(ret);
     add_tests_ImageStats(ret);
     add_tests_JoystickTools(ret);
+    ML::add_tests_ModelCache(ret);
     OCR::add_tests(ret);
     Kernels::add_tests(ret);
     Pokemon::add_tests_AutoStorySelect(ret);
@@ -452,13 +456,16 @@ bool CommandLineUnitTestRunner::run(bool augment_color_distortions, const std::s
     }
     runner.run();
 
+    const bool any_failed = m_failed_tests.load(std::memory_order_acquire) > 0;
+    //  At Error when a test failed, so `--log-level error` still prints this summary.
     m_logger.log(
         "Tests Finished:"
         "\n    Passed:  " + tostr_u_commas(m_passed_tests.load(std::memory_order_acquire)) +
         "\n    Failed:  " + tostr_u_commas(m_failed_tests.load(std::memory_order_acquire)) +
-        "\n    Skipped: " + tostr_u_commas(m_skipped_tests.load(std::memory_order_acquire))
+        "\n    Skipped: " + tostr_u_commas(m_skipped_tests.load(std::memory_order_acquire)),
+        any_failed ? LogLevel::Error : LogLevel::Info
     );
-    return m_failed_tests.load(std::memory_order_acquire) > 0;
+    return any_failed;
 }
 void CommandLineUnitTestRunner::on_test_finished(
     std::shared_ptr<const UnitTest>,

@@ -133,7 +133,7 @@ std::tuple<int, int, double, double> resize_image_with_border(
 
 
 YOLOSession::YOLOSession(const std::string& model_path, bool use_gpu)
-    : m_session{create_session(model_path, ML_MODEL_CACHE_PATH() + "YOLOv5", use_gpu)}
+    : m_session{create_session(model_path, use_gpu)}
     , m_memory_info{Ort::MemoryInfo::CreateCpu(OrtDeviceAllocator, OrtMemTypeCPU)}
     , m_input_names{m_session.GetInputNames()}
     , m_output_names{m_session.GetOutputNames()}
@@ -310,10 +310,19 @@ void YOLOSession::run(const cv::Mat& input_image, std::vector<YOLOSession::Detec
         }
     }
 
-    cv::dnn::NMSBoxes(pixel_boxes, scores, 0.2f, 0.45f, indices);
-
-    // std::cout << "num found pixel_boxes " << indices.size() << std::endl;
-    // return;
+    const float SCORE_THRESHOLD = 0.2f; // boxes with score smaller than this are removed
+    switch (m_version){
+        // no need to run NMS as this version of the model embeds NMS inside:
+        case YOLOVersion::YOLO26_NMS_FREE:
+            for(size_t i = 0; i < pixel_boxes.size(); i++){
+                if (scores[i] >= SCORE_THRESHOLD){
+                    indices.push_back((int)i);
+                }
+            }
+            break;
+        default:
+            cv::dnn::NMSBoxes(pixel_boxes, scores, SCORE_THRESHOLD, 0.45f, indices);
+    }
 
     for (int index : indices)
     {

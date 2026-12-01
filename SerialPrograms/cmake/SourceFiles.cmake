@@ -80,6 +80,8 @@ file(GLOB CORE_LIBRARY_SOURCES
     ../Common/Cpp/Exceptions.h
     ../Common/Cpp/ExpressionEvaluator.cpp
     ../Common/Cpp/ExpressionEvaluator.h
+    ../Common/Cpp/ExpressionEvaluator_Tests.cpp
+    ../Common/Cpp/ExpressionEvaluator_Tests.h
     ../Common/Cpp/Filesystem/FileIO.cpp
     ../Common/Cpp/Filesystem/FileIO.h
     ../Common/Cpp/Filesystem/FilePath.cpp
@@ -122,6 +124,8 @@ file(GLOB CORE_LIBRARY_SOURCES
     ../Common/Cpp/Logging/GlobalLogger.h
     ../Common/Cpp/Logging/LastLogTracker.cpp
     ../Common/Cpp/Logging/LastLogTracker.h
+    ../Common/Cpp/Logging/LogLevel.cpp
+    ../Common/Cpp/Logging/LogLevel.h
     ../Common/Cpp/Logging/MultiOutputLogger.h
     ../Common/Cpp/Logging/TaggedLogger.cpp
     ../Common/Cpp/Logging/TaggedLogger.h
@@ -1315,6 +1319,8 @@ file(GLOB LIBRARY_SOURCES
     Source/ML/Inference/ML_YOLODetector.h
     Source/ML/ML_Panels.cpp
     Source/ML/ML_Panels.h
+    Source/ML/Models/ML_ModelCache.cpp
+    Source/ML/Models/ML_ModelCache.h
     Source/ML/Models/ML_ONNXRuntimeHelpers.cpp
     Source/ML/Models/ML_ONNXRuntimeHelpers.h
     Source/ML/Models/ML_OrtEnv.cpp
