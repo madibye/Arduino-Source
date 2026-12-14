@@ -21,9 +21,9 @@
 #include "CommonFramework/Tools/StatAccumulator.h"
 #include "CommonFramework/VideoPipeline/VideoSource.h"
 #include "CommonFramework/VideoPipeline/CameraInfo.h"
-#include "QCameraThread.h"
-#include "QVideoFrameCache.h"
-#include "SnapshotManager.h"
+#include "CommonFramework/VideoPipeline/VideoFrameCache.h"
+#include "CommonFramework/VideoPipeline/SnapshotManager.h"
+#include "VideoFrameQt.h"
 #include "CameraImplementations.h"
 
 //#include <iostream>
@@ -148,7 +148,7 @@ private:
     VideoFormat m_format;
     FramesPerSecond m_fps;
 
-    std::unique_ptr<QCameraThread> m_camera;
+    std::unique_ptr<QCamera> m_camera;
     std::unique_ptr<QVideoSink> m_video_sink;
     std::unique_ptr<QMediaCaptureSession> m_capture_session;
 
@@ -156,7 +156,8 @@ private:
 
 
 private:
-    QVideoFrameCache m_last_frame;
+    QVideoFrameDuplicateFilter m_duplicate_filter;
+    VideoFrameCache m_last_frame;
     SnapshotManager m_snapshot_manager;
 };
 

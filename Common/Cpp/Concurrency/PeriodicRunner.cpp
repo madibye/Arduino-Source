@@ -62,7 +62,7 @@ void PeriodicRunner::trigger_run_now(Runnable& runnable) noexcept{
         }
 
         //  Already running right now!
-        if (!runnable_iter->second.busy){
+        if (runnable_iter->second.busy){
             return;
         }
 
@@ -87,7 +87,10 @@ void PeriodicRunner::add_runnable(Runnable& runnable, WallDuration period){
     {
         std::lock_guard<Mutex> lg(m_lock);
 
-        WallClock next = current_time();
+        //  The first run is scheduled one period from now; registration does
+        //  not run the runnable. A caller that wants an immediate run can do
+        //  it manually.
+        WallClock next = current_time() + period;
 
         auto ret = m_runnables.emplace(
             std::piecewise_construct,
@@ -97,6 +100,9 @@ void PeriodicRunner::add_runnable(Runnable& runnable, WallDuration period){
         if (!ret.second){
             return;
         }
+        //  The entry's `next` must match the schedule key: the rest of the
+        //  runner finds schedule nodes by it.
+        ret.first->second.next = next;
 
         try{
             m_schedule.emplace(next, ret.first);
@@ -135,12 +141,9 @@ void PeriodicRunner::edit_duration(Runnable& runnable, WallDuration period) noex
 
         runnable_iter->second.period = period;
 
-        //  Already running right now!
-        if (!runnable_iter->second.busy){
-            return;
-        }
-
-        //  Find the corresponding schedule entry.
+        //  Find the corresponding schedule entry. This happens whether or not
+        //  the runnable is running right now: the next run is always
+        //  rescheduled to one period from now.
         auto schedule_iter = m_schedule.find(runnable_iter->second.next);
 //        cout << "Edit - Next = " << std::chrono::duration_cast<Milliseconds>(runnable_iter->second.next - current_time()).count() << endl;
         while (true){
@@ -160,6 +163,16 @@ void PeriodicRunner::edit_duration(Runnable& runnable, WallDuration period) noex
     m_cv.notify_all();
 }
 
+WallClock PeriodicRunner::skip_missed_slots(WallClock next, WallClock now, WallDuration period) noexcept{
+    if (next > now || period <= WallDuration::zero()){
+        return next;
+    }
+    //  Jump to the first slot after the newest one in the past.
+    const int64_t jumps = (now - next) / period + 1;
+    return next + period * jumps;
+}
+
+
 void PeriodicRunner::thread_body(){
     while (!m_stopping){
         std::unique_lock<Mutex> lg(m_lock);
@@ -178,7 +191,11 @@ void PeriodicRunner::thread_body(){
 
         auto runnable_iter = schedule_iter->second;
 
-        WallClock next = fire_time + runnable_iter->second.period;
+        WallClock next = skip_missed_slots(
+            fire_time + runnable_iter->second.period,
+            current_time(),
+            runnable_iter->second.period
+        );
 //        cout << "Period = " << std::chrono::duration_cast<Milliseconds>(runnable_iter->second.period).count() << endl;
 //        cout << "Next = " << std::chrono::duration_cast<Milliseconds>(next - current_time()).count() << endl;
         update_next(schedule_iter, next);

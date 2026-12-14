@@ -10,6 +10,7 @@
 #include "Common/Cpp/Options/GroupOption.h"
 #include "Common/Cpp/Options/BooleanCheckBoxOption.h"
 #include "Common/Cpp/Options/SimpleIntegerOption.h"
+#include "Common/Cpp/Options/TimeDurationOption.h"
 #include "Backends/CameraImplementations.h"
 
 namespace PokemonAutomation{
@@ -42,11 +43,40 @@ public:
             5
 #endif
         )
+        , FORCE_FULL_COLOR_RANGE(
+            "<b>Force Full Color Range:</b><br>"
+            "Treat YUV frames as full range (0-255) instead of whatever the capture device "
+            "reports. Many capture cards deliver full range YUV but do not say so, which makes "
+            "saturated colors come out over-saturated and breaks color-based detection. "
+            "Symptom: detectors never recognize a state even though the video looks fine. "
+            "Only affects the frames sent to detection, not the on-screen preview.",
+            LockMode::UNLOCK_WHILE_RUNNING,
+            false
+        )
+        , USE_QT_YUV_CONVERSION(
+            "<b>Use Qt's YUV Conversion:</b><br>"
+            "Use Qt to convert captured frames to RGB, in place of our own conversion. "
+            "On Linux, Qt can ignore the color range the frame declares and assume limited "
+            "range, which over-saturates full range sources and breaks color-based detection. "
+            "Qt's conversion is also slower. "
+            "Only turn this on if our conversion misbehaves on your hardware.",
+            LockMode::UNLOCK_WHILE_RUNNING,
+            false
+        )
+        , VIDEO_BUFFER_CACHE_HALF_LIFE(
+            "<b>Video Buffer Cache Half-Life:</b><br>"
+            "How quickly an unused video buffer cache should shrink in size.",
+            LockMode::UNLOCK_WHILE_RUNNING,
+            std::chrono::seconds(1), "10 s"
+        )
     {
         PA_ADD_OPTION(SHOW_ALL_FPS);
         PA_ADD_OPTION(VIDEO_BACKEND0);
 
         PA_ADD_OPTION(AUTO_RESET_SECONDS);
+        PA_ADD_OPTION(FORCE_FULL_COLOR_RANGE);
+        PA_ADD_OPTION(USE_QT_YUV_CONVERSION);
+        PA_ADD_OPTION(VIDEO_BUFFER_CACHE_HALF_LIFE);
     }
 
 public:
@@ -54,6 +84,9 @@ public:
     VideoBackendOption VIDEO_BACKEND0;
 
     SimpleIntegerOption<uint8_t> AUTO_RESET_SECONDS;
+    BooleanCheckBoxOption FORCE_FULL_COLOR_RANGE;
+    BooleanCheckBoxOption USE_QT_YUV_CONVERSION;
+    MillisecondsOption VIDEO_BUFFER_CACHE_HALF_LIFE;
 };
 
 

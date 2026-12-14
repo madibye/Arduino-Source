@@ -27,7 +27,7 @@ namespace PokemonAutomation{
 #endif
 
 #ifndef PA_VERSION_MINOR
-#define PA_VERSION_MINOR 72
+#define PA_VERSION_MINOR 73
 #endif
 
 #ifndef PA_VERSION_PATCH

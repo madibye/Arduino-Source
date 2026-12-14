@@ -6,8 +6,10 @@
 
 #include <QCamera>
 #include <QPainter>
-#include <QVideoSink>
 #include "Common/Qt/Redispatch.h"
+#include "Common/Qt/GlobalThreadPoolsQt.h"
+#include "CommonFramework/GlobalSettingsPanel.h"
+#include "CommonFramework/VideoPipeline/VideoPipelineOptions.h"
 #include "VideoFrameQt.h"
 #include "QFormatAggregator.h"
 #include "MediaServicesQt6.h"
@@ -59,7 +61,7 @@ std::unique_ptr<VideoSource> CameraBackend::make_video_source(
 
 
 CameraVideoSource::~CameraVideoSource(){
-    if (!m_capture){
+    if (!m_worker){
         return;
     }
     try{
@@ -69,11 +71,11 @@ CameraVideoSource::~CameraVideoSource(){
 //    cout << "Stopping Camera..." << endl;
 
     run_on_main_thread_and_wait([&]{
-        m_metaobject.reset();
-//        m_camera->stop();
-        m_capture.reset();
-        m_video_sink.reset();
-        m_camera.reset();
+        //  Skip incoming frames from here on, then destroy the camera, capture
+        //  session and video sink on the worker's event thread.
+        m_worker->request_stop();
+        GlobalThreadPools::qt_event_threadpool().remove_object(m_worker);
+        m_worker = nullptr;
     });
 }
 CameraVideoSource::CameraVideoSource(
@@ -86,7 +88,9 @@ CameraVideoSource::CameraVideoSource(
     : VideoSource(logger, true)
     , m_logger(logger)
     , m_last_frame(logger)
-    , m_snapshot_manager(logger, m_last_frame)
+    , m_snapshot_manager(logger, m_last_frame, []() -> bool{
+        return GlobalSettings::instance().VIDEO_PIPELINE->FORCE_FULL_COLOR_RANGE;
+    })
 {
     if (!info){
         return;
@@ -103,8 +107,6 @@ void CameraVideoSource::init(
     VideoFormat desired_format,
     FramesPerSecond desired_fps
 ){
-    m_metaobject.reset(new QObject());
-
     auto cameras = QMediaDevices::videoInputs();
     const QCameraDevice* device = nullptr;
     for (const auto& camera : cameras){
@@ -137,31 +139,34 @@ void CameraVideoSource::init(
         ", FPS: " + std::to_string(m_fps)
     );
 
-    m_camera.reset(new QCameraThread(m_logger, *device, format));
-    m_video_sink.reset(new QVideoSink());
-    m_capture.reset(new QMediaCaptureSession());
-    m_capture->setCamera(&m_camera->camera());
-    m_capture->setVideoSink(m_video_sink.get());
-
-#if 0
-    connect(m_camera.get(), &QCamera::errorOccurred, this, [&](){
-        if (m_camera->error() != QCamera::NoError){
-            m_logger.log("QCamera error: " + m_camera->errorString().toStdString());
-        }
-    });
-#endif
-    m_metaobject->connect(
-        m_video_sink.get(), &QVideoSink::videoFrameChanged,
-        &m_camera->camera(), [&](const QVideoFrame& frame){
-            //  This runs on the QCamera's thread. So it is off the critical path.
-
-            WallClock now = current_time();
-            if (!m_last_frame.push_frame(frame, now)){
-                return;
-            }
-            report_source_frame(std::make_shared<VideoFrame>(now, frame));
+    //  The camera, capture session and video sink are constructed, started and
+    //  destroyed on an event thread of the Qt thread pool, so on Linux (where
+    //  the sink emits on the thread that created it) frames never have to be
+    //  queued onto the GUI thread before this handler runs.
+    QCameraDevice device_copy = *device;
+    QObject* object = GlobalThreadPools::qt_event_threadpool().add_object(
+        [device_copy, format, this](){
+            return std::make_unique<QCameraWorker>(
+                device_copy,
+                format,
+                [this](const QVideoFrame& frame){
+                    if (!m_duplicate_filter.accept(frame)){
+                        return;
+                    }
+                    std::shared_ptr<const VideoFrame> video_frame = std::make_shared<QtVideoFrame>(current_time(), frame);
+                    m_last_frame.push_frame(video_frame);
+                    report_source_frame(std::move(video_frame));
+                },
+                [this](QCamera::Error error, const QString& error_string){
+                    if (error == QCamera::NoError){
+                        return;
+                    }
+                    m_logger.log("QCamera error: " + error_string.toStdString(), COLOR_RED);
+                }
+            );
         }
     );
+    m_worker = static_cast<QCameraWorker*>(object);
 }
 
 
@@ -182,21 +187,47 @@ CameraVideoDisplay::CameraVideoDisplay(QWidget* parent, CameraVideoSource& sourc
 {
     source.add_source_frame_listener(*this);
 }
+//  on_frame() runs on the sink's emit thread (the camera worker thread on
+//  Linux, the capture callback thread on Windows), so it must not touch widget
+//  state. It queues at most one repaint on the GUI thread; paintEvent() then
+//  pulls the latest frame from the source's spinlock-protected cache.
 void CameraVideoDisplay::on_frame(std::shared_ptr<const VideoFrame> frame){
-    m_last_frame = frame;
-    this->update();
+    (void)frame;
+
+    //  Single slot, no CAS: skip when a repaint is already pending
+    //  (posted != consumed). Both counters only ever go up by 1 per queued
+    //  repaint, each advanced only by its owning thread, so the comparison
+    //  is wrap-safe. At most one repaint is ever queued; the handler pulls
+    //  the newest frame from the source's cache, so a GUI stall can't pile
+    //  up events or replay a backlog.
+    size_t posted = m_posted_count.load(std::memory_order_acquire);
+    if (posted != m_consumed_count.load(std::memory_order_acquire)){
+        return;
+    }
+    m_posted_count.store(posted + 1, std::memory_order_release);
+    //  Queued events posted to this object are dropped when it's destroyed, so
+    //  the callback can't outlive the widget.
+    if (!QMetaObject::invokeMethod(this, [this](){
+            size_t consumed = m_consumed_count.load(std::memory_order_acquire);
+            m_consumed_count.store(consumed + 1, std::memory_order_release);
+            this->update();
+        }, Qt::QueuedConnection)){
+        m_posted_count.store(posted, std::memory_order_release);
+    }
 }
 void CameraVideoDisplay::paintEvent(QPaintEvent* event){
     QWidget::paintEvent(event);
 
-    if (!m_last_frame){
+    //  Qt drives this explicitly (expose, resize, the queued repaint above), so
+    //  always paint; the frame counter is updated by the queued handler.
+    std::shared_ptr<const VideoFrame> latest;
+    WallClock timestamp;
+    m_source.m_last_frame.get_latest(latest, timestamp);
+    const QVideoFrame* qt_frame = latest ? to_QVideoFrame(*latest) : nullptr;
+    if (qt_frame == nullptr || !qt_frame->isValid()){
         return;
     }
-
-    QVideoFrame frame = m_last_frame->frame;
-    if (!frame.isValid()){
-        return;
-    }
+    QVideoFrame frame = *qt_frame;
 
     QRect rect(0, 0, this->width(), this->height());
     QVideoFrame::PaintOptions options;
